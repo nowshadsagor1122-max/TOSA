@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TOSA</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:520px;margin:auto;padding:16px;line-height:1.5}
+input,button,select{font:inherit;width:100%;box-sizing:border-box;padding:10px;margin-top:8px;border-radius:8px;border:1px solid #888}
+button{background:#00695c;color:#fff;border:0;font-weight:600}
+.box{border:1px solid #8886;border-radius:10px;padding:12px;margin:10px 0;overflow-wrap:anywhere}
+#msg{color:#c2571a;font-weight:600}
+</style>
+</head>
+<body>
+<h2>TOSA: কাজ করে আয়</h2>
+<div id="msg" role="status"></div>
+<div id="view">লোড হচ্ছে…</div>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {getFirestore,doc,getDoc,setDoc,addDoc,collection,getDocs,query,where,runTransaction,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+const app=initializeApp({apiKey:"AIzaSyBGwY_MoIc6YIfTk7sHnFFqlWtFBUuUFvs",authDomain:"tosa-75939.firebaseapp.com",projectId:"tosa-75939",appId:"1:839015868972:web:7451e3123a0537ef847f89"});
+const auth=getAuth(app),db=getFirestore(app);
+const RATE=0.15;
+const $=id=>document.getElementById(id);
+const esc=x=>String(x).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const say=m=>$('msg').textContent=m;
+const list=async q=>(await getDocs(q)).docs.map(d=>({id:d.id,...d.data()}));
+const net=p=>Math.round(p*(1-RATE)*100)/100;
+const st={pending:'অপেক্ষমাণ',ok:'অনুমোদিত',no:'বাতিল',paid:'পাঠানো হয়েছে'};
+function on(sel,fn){document.querySelectorAll(sel).forEach(b=>b.onclick=async()=>{b.disabled=true;say('');try{await fn(b.dataset)}catch(e){console.error(e);say('কাজটি হয়নি: '+(e.code||e.message))}b.disabled=false})}
+
+onAuthStateChanged(auth,u=>{say('');(u?home(u):login()).catch(e=>say('সমস্যা: '+(e.code||e.message)))});
+
+async function login(){
+$('view').innerHTML=`<input id="em" type="email" placeholder="ইমেইল"><input id="pw" type="password" placeholder="পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)"><button id="in">লগইন</button><button id="up">নতুন অ্যাকাউন্ট খুলুন</button>`;
+on('#in',()=>signInWithEmailAndPassword(auth,$('em').value.trim(),$('pw').value));
+on('#up',()=>createUserWithEmailAndPassword(auth,$('em').value.trim(),$('pw').value));
+}
+
+async function home(u){
+const me=doc(db,'users',u.uid);
+let s=await getDoc(me);
+if(!s.exists()){await setDoc(me,{email:u.email,bal:0});s=await getDoc(me)}
+if((await getDoc(doc(db,'admins',u.uid))).exists())return admin(u);
+const mine=c=>list(query(collection(db,c),where('uid','==',u.uid)));
+const [tasks,subs,wds]=await Promise.all([list(collection(db,'tasks')),mine('subs'),mine('wd')]);
+$('view').innerHTML=`<div class="box">ব্যালেন্স: <b>৳${s.data().bal.toFixed(2)}</b></div><h3>কাজ</h3>`+
+(tasks.map(t=>{const x=subs.find(v=>v.taskId===t.id);return `<div class="box"><b>${esc(t.title)}</b><br>পাবেন ৳${net(t.price)}<br>`+(x?st[x.status]:`<input id="p_${t.id}" maxlength="400" placeholder="কাজের প্রমাণ"><button class="send" data-id="${t.id}">জমা দিন</button>`)+`</div>`}).join('')||'<p>এখন কোনো কাজ নেই।</p>')+
+`<h3>টাকা তুলুন</h3><select id="way"><option value="bkash">বিকাশ</option><option value="nagad">নগদ</option></select><input id="num" inputmode="numeric" placeholder="নম্বর (01XXXXXXXXX)"><input id="amt" type="number" placeholder="পরিমাণ (কমপক্ষে ৫০)"><button id="wd">অনুরোধ পাঠান</button>`+
+wds.map(w=>`<div class="box">${esc(w.way)} ৳${w.amt}: ${st[w.status]}</div>`).join('')+`<button id="out">লগআউট</button>`;
+on('.send',async({id})=>{const t=tasks.find(v=>v.id===id),proof=$('p_'+id).value.trim();if(!proof)return say('প্রমাণ লিখুন।');
+await setDoc(doc(db,'subs',u.uid+'_'+id),{uid:u.uid,taskId:id,title:t.title,price:t.price,proof,status:'pending'});await home(u)});
+on('#wd',async()=>{const amt=Number($('amt').value),num=$('num').value.trim();
+if(!/^01\d{9}$/.test(num))return say('সঠিক নম্বর দিন।');
+if(!(amt>=50&&amt<=s.data().bal))return say('পরিমাণ ৫০ থেকে আপনার ব্যালেন্সের মধ্যে দিন।');
+await addDoc(collection(db,'wd'),{uid:u.uid,way:$('way').value,num,amt,status:'pending',at:serverTimestamp()});await home(u)});
+on('#out',()=>signOut(auth));
+}
+
+async function admin(u){
+const pend=c=>list(query(collection(db,c),where('status','==','pending')));
+const [subs,wds,users]=await Promise.all([pend('subs'),pend('wd'),list(collection(db,'users'))]);
+const who=id=>users.find(v=>v.id===id)||{email:'?',bal:0};
+$('view').innerHTML=`<h3>নতুন কাজ দিন</h3><input id="tt" maxlength="200" placeholder="কাজের বিবরণ"><input id="tp" type="number" placeholder="দাম (টাকা)"><button id="add">প্রকাশ করুন</button><h3>জমা যাচাই</h3>`+
+subs.map(x=>`<div class="box"><b>${esc(x.title)}</b><br>${esc(who(x.uid).email)}<br>প্রমাণ: ${esc(x.proof)}<button class="ok" data-id="${x.id}">অনুমোদন (কমিশন ৳${(x.price-net(x.price)).toFixed(2)})</button><button class="no" data-id="${x.id}">বাতিল</button></div>`).join('')+
+`<h3>টাকা পাঠানোর অনুরোধ</h3>`+wds.map(w=>`<div class="box">${esc(who(w.uid).email)}<br>${esc(w.way)} ${esc(w.num)}<br><b>৳${w.amt}</b> (ব্যালেন্স ৳${who(w.uid).bal})`+(who(w.uid).bal>=w.amt?`<button class="paid" data-id="${w.id}">টাকা পাঠিয়েছি</button>`:'<br>ব্যালেন্স কম, পাঠাবেন না।')+`</div>`).join('')+`<button id="out">লগআউট</button>`;
+on('#add',async()=>{const title=$('tt').value.trim(),price=Number($('tp').value);if(!title||!(price>0))return say('বিবরণ ও দাম দিন।');await addDoc(collection(db,'tasks'),{title,price});await home(u);say('কাজ প্রকাশ হয়েছে।')});
+const decide=async(id,ok)=>{await runTransaction(db,async tx=>{const r=doc(db,'subs',id),x=(await tx.get(r)).data();if(x.status!=='pending')return;
+const ur=doc(db,'users',x.uid),bal=(await tx.get(ur)).data().bal;
+if(ok)tx.update(ur,{bal:Math.round((bal+net(x.price))*100)/100});
+tx.update(r,{status:ok?'ok':'no'})});await home(u)};
+on('.ok',({id})=>decide(id,true));
+on('.no',({id})=>decide(id,false));
+on('.paid',async({id})=>{await runTransaction(db,async tx=>{const r=doc(db,'wd',id),w=(await tx.get(r)).data();if(w.status!=='pending')return;
+const ur=doc(db,'users',w.uid),bal=(await tx.get(ur)).data().bal;
+if(bal<w.amt)throw new Error('ব্যালেন্স কম');
+tx.update(ur,{bal:Math.round((bal-w.amt)*100)/100});tx.update(r,{status:'paid'})});await home(u)});
+on('#out',()=>signOut(auth));
+}
+</script>
+</body>
+</html>
